@@ -61,6 +61,35 @@
     return null;
   }
 
+  // Collects ID-like attributes (urn:li:…, or long digit runs) from a post card so we
+  // can see where the current LinkedIn layout keeps post IDs. No post text is kept.
+  function sampleIdAttributes(cardEl) {
+    const ID_RE = /urn:li:|\d{15,}/;
+    const found = [];
+    const seenVals = new Set();
+    const nodes = [cardEl, ...cardEl.querySelectorAll("*")].slice(0, 600);
+    for (const node of nodes) {
+      for (const attr of node.attributes || []) {
+        if (attr.name === "class" || attr.name === "style") continue;
+        const val = attr.value || "";
+        if (!ID_RE.test(val) || seenVals.has(val)) continue;
+        seenVals.add(val);
+        found.push(`${node.tagName.toLowerCase()}[${attr.name}]=${val.slice(0, 160)}`);
+        if (found.length >= 25) return found;
+      }
+    }
+    return found;
+  }
+
+  function describeCardElement(cardEl) {
+    const attrs = [];
+    for (const attr of cardEl.attributes || []) {
+      if (attr.name === "class" || attr.name === "style") continue;
+      attrs.push(`${attr.name}=${(attr.value || "").slice(0, 80)}`);
+    }
+    return { tag: cardEl.tagName.toLowerCase(), attrs: attrs.slice(0, 15) };
+  }
+
   function summarize(report) {
     const steps = report.steps;
     const last = steps[steps.length - 1];
@@ -79,9 +108,22 @@
     let longestStall = 0;
     let run = 0;
     for (const s of steps) {
+      if (s.paused) continue;
       run = s.new === 0 ? run + 1 : 0;
       longestStall = Math.max(longestStall, run);
     }
+
+    // Time is credited to the state the page was in during the wait before each step.
+    let visibleMs = 0;
+    let hiddenMs = 0;
+    for (let i = 1; i < steps.length; i++) {
+      if (steps[i - 1].vis === "visible") visibleMs += steps[i].gap;
+      else hiddenMs += steps[i].gap;
+    }
+    const visibleSec = Math.round(visibleMs / 1000);
+    const hiddenSec = Math.round(hiddenMs / 1000);
+    const postsPerVisibleMin =
+      visibleSec > 0 ? Math.round((totalUnique / (visibleSec / 60)) * 10) / 10 : 0;
 
     const ratios = steps.filter((s) => s.planned > 0).map((s) => s.gap / s.planned);
     const avgTimerRatio = ratios.length
@@ -92,10 +134,12 @@
     let verdict;
     if (report.checkpoint) {
       verdict = "STOPPED: LinkedIn login/security check detected";
-    } else if (totalUnique >= 60 && newInLastTwoMin >= 10) {
-      verdict = "WORKS: posts kept loading for the whole test";
-    } else if (totalUnique <= 25 || (elapsedSec >= 150 && newInLastTwoMin === 0)) {
-      verdict = "STALLED: feed stopped loading new posts";
+    } else if (visibleSec < 90) {
+      verdict = "INCONCLUSIVE: the window was covered for most of the test";
+    } else if (postsPerVisibleMin >= 12 && longestStall < 15) {
+      verdict = "WORKS: posts kept loading while the window was visible";
+    } else if (postsPerVisibleMin < 5 || longestStall >= 20) {
+      verdict = "STALLED: feed stopped loading new posts even while visible";
     } else {
       verdict = "PARTIAL: posts loaded slowly or unevenly";
     }
@@ -111,6 +155,9 @@
       longestStallSteps: longestStall,
       steps: steps.length,
       elapsedSec,
+      visibleSec,
+      hiddenSec,
+      postsPerVisibleMin,
       avgTimerRatio,
       maxGapSec,
       docHeightStart: steps.length ? steps[0].h : 0,
@@ -150,6 +197,7 @@
       endReason: "",
       realUrns: 0,
       syntheticUrns: 0,
+      idSamples: [],
       steps: [],
     };
 
@@ -189,7 +237,43 @@
         break;
       }
 
+      if (document.visibilityState === "hidden") {
+        // Window is covered: LinkedIn won't load more, so don't scroll. Just wait.
+        const prev = report.steps[report.steps.length - 1];
+        report.steps.push({
+          s: stepNo,
+          t: Math.round((now - start) / 1000),
+          gap,
+          planned,
+          dom: prev ? prev.dom : 0,
+          uniq: seen.size,
+          new: 0,
+          h: prev ? prev.h : 0,
+          y: prev ? prev.y : 0,
+          vis: "hidden",
+          btn: null,
+          paused: true,
+        });
+        await publish(report, false);
+        if (now - start >= durationMs) {
+          report.endReason = "duration reached";
+          break;
+        }
+        planned = 3000;
+        await sleep(planned);
+        stepNo += 1;
+        continue;
+      }
+
       const cards = helpers.findPostCards();
+      if (report.idSamples.length < 3) {
+        for (const c of cards.slice(report.idSamples.length, 3)) {
+          report.idSamples.push({
+            card: describeCardElement(c.el),
+            ids: sampleIdAttributes(c.el),
+          });
+        }
+      }
       let newCount = 0;
       for (const c of cards) {
         if (!seen.has(c.urn)) {

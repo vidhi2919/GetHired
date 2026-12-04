@@ -429,7 +429,7 @@ async function runScan({ manual = false } = {}) {
 
 const PROBE_FEED_URL = "https://www.linkedin.com/feed/";
 const PROBE_DEFAULT_MS = 5 * 60 * 1000;
-const PROBE_WINDOW_WIDTH = 460;
+const PROBE_WINDOW_WIDTH = 420;
 const PROBE_WINDOW_HEIGHT = 760;
 
 async function getProbe() {
@@ -496,7 +496,7 @@ async function finishProbe(report, endReason) {
   }
 }
 
-async function startProbe(mode, durationMs = PROBE_DEFAULT_MS) {
+async function startProbe(mode, screenInfo = null, durationMs = PROBE_DEFAULT_MS) {
   const state = await getState();
   if (isRunningMemoryLock || state.isRunning) {
     return { ok: false, error: "A scan is running. Try again when it finishes." };
@@ -512,22 +512,21 @@ async function startProbe(mode, durationMs = PROBE_DEFAULT_MS) {
   let tabId;
   let windowId = null;
   if (mode === "window") {
-    const createOpts = {
-      url: PROBE_FEED_URL,
-      type: "normal",
-      focused: false,
-      width: PROBE_WINDOW_WIDTH,
-      height: PROBE_WINDOW_HEIGHT,
-    };
-    try {
-      const base = await chrome.windows.getLastFocused();
-      if (Number.isFinite(base?.left) && Number.isFinite(base?.width)) {
-        // Bottom-right corner of the window you're using.
-        createOpts.left = Math.max(0, base.left + base.width - PROBE_WINDOW_WIDTH);
-        createOpts.top = Math.max(0, base.top + base.height - PROBE_WINDOW_HEIGHT);
-      }
-    } catch (_) {
-      // Fall back to Chrome's default placement
+    const createOpts = { url: PROBE_FEED_URL, type: "normal", focused: false };
+    const { probeWindowBounds } = await chrome.storage.local.get({ probeWindowBounds: null });
+    if (probeWindowBounds) {
+      // Reuse wherever you last moved/resized the test window.
+      Object.assign(createOpts, probeWindowBounds);
+    } else if (screenInfo && Number.isFinite(screenInfo.availWidth)) {
+      // Default: a narrow strip at the right edge of the screen, outside most app windows.
+      const height = Math.round(Math.min(PROBE_WINDOW_HEIGHT, screenInfo.availHeight * 0.85));
+      createOpts.width = PROBE_WINDOW_WIDTH;
+      createOpts.height = height;
+      createOpts.left = Math.max(0, screenInfo.availLeft + screenInfo.availWidth - PROBE_WINDOW_WIDTH);
+      createOpts.top = Math.max(0, screenInfo.availTop + screenInfo.availHeight - height);
+    } else {
+      createOpts.width = PROBE_WINDOW_WIDTH;
+      createOpts.height = PROBE_WINDOW_HEIGHT;
     }
     const win = await chrome.windows.create(createOpts);
     windowId = win.id;
@@ -565,6 +564,16 @@ async function startProbe(mode, durationMs = PROBE_DEFAULT_MS) {
   }
   return { ok: true };
 }
+
+// Remember where you put the test window so the next session opens there.
+chrome.windows.onBoundsChanged.addListener(async (win) => {
+  const probe = await getProbe();
+  if (probe?.status !== "running" || probe.windowId !== win.id) return;
+  if (win.state && win.state !== "normal") return;
+  await chrome.storage.local.set({
+    probeWindowBounds: { left: win.left, top: win.top, width: win.width, height: win.height },
+  });
+});
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const probe = await getProbe();
@@ -643,7 +652,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const res = await scanCurrentTab();
       sendResponse(res);
     } else if (message.type === "START_PROBE") {
-      const res = await startProbe(message.mode === "window" ? "window" : "background");
+      const res = await startProbe(message.mode === "background" ? "background" : "window", message.screen || null);
       sendResponse(res);
     } else if (message.type === "STOP_PROBE") {
       await finishProbe(null, "stopped by you");

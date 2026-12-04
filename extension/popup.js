@@ -61,7 +61,6 @@ function render(state, health) {
   }
 }
 
-const probeBgBtn = document.getElementById("probeBgBtn");
 const probeWinBtn = document.getElementById("probeWinBtn");
 const probeStopBtn = document.getElementById("probeStopBtn");
 const probeStatus = document.getElementById("probeStatus");
@@ -74,14 +73,14 @@ function describeSummary(s) {
     s.verdict,
     `Posts seen: ${s.totalUnique} (after 1 min: ${s.uniqueAt1Min}, after 3 min: ${s.uniqueAt3Min})`,
     `New in last 2 min: ${s.newInLastTwoMin} · Longest stall: ${s.longestStallSteps} scrolls`,
-    `Timer slowdown: ${s.avgTimerRatio ?? "-"}x (max gap ${s.maxGapSec}s) · Page: ${s.visibilityStates.join("/")}`,
+    `Visible ${s.visibleSec ?? "-"}s, covered ${s.hiddenSec ?? "-"}s · ${s.postsPerVisibleMin ?? "-"} posts per visible minute`,
+    `Real post IDs: ${s.realUrns} of ${s.totalUnique}`,
   ].join("\n");
 }
 
 async function renderProbe() {
   const { probe, probeProgress } = await chrome.storage.local.get({ probe: null, probeProgress: null });
   const running = probe?.status === "running";
-  probeBgBtn.disabled = running;
   probeWinBtn.disabled = running;
   probeStopBtn.classList.toggle("hidden", !running);
 
@@ -89,7 +88,8 @@ async function renderProbe() {
     const elapsed = Math.round((Date.now() - probe.startedAt) / 1000);
     const total = Math.round(probe.durationMs / 1000);
     const seen = probeProgress?.summary?.totalUnique ?? 0;
-    probeStatus.textContent = `Running (${probe.mode}): ${elapsed}s / ${total}s · ${seen} posts seen so far`;
+    const paused = probeProgress?.steps?.at(-1)?.vis === "hidden" ? " · PAUSED (window covered)" : "";
+    probeStatus.textContent = `Running: ${elapsed}s / ${total}s · ${seen} posts seen so far${paused}`;
     probeCopyBtn.classList.add("hidden");
   } else if (probe?.status === "done") {
     const r = probe.report || {};
@@ -104,15 +104,19 @@ async function renderProbe() {
 }
 
 async function startProbe(mode) {
-  probeBgBtn.disabled = true;
   probeWinBtn.disabled = true;
   probeStatus.textContent = "Opening LinkedIn feed...";
-  const res = await chrome.runtime.sendMessage({ type: "START_PROBE", mode });
+  const screenInfo = {
+    availLeft: window.screen.availLeft ?? 0,
+    availTop: window.screen.availTop ?? 0,
+    availWidth: window.screen.availWidth,
+    availHeight: window.screen.availHeight,
+  };
+  const res = await chrome.runtime.sendMessage({ type: "START_PROBE", mode, screen: screenInfo });
   if (!res?.ok) probeStatus.textContent = `Could not start: ${res?.error || "unknown error"}`;
   await renderProbe();
 }
 
-probeBgBtn.addEventListener("click", () => startProbe("background"));
 probeWinBtn.addEventListener("click", () => startProbe("window"));
 probeStopBtn.addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "STOP_PROBE" });

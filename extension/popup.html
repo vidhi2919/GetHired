@@ -59,13 +59,11 @@
     <section class="card">
       <div class="label">Feed Test (5 min)</div>
       <div class="hint">
-        Auto-scrolls your home feed and measures whether new posts keep loading.
-        Nothing is sent to Gemini or Sheets. Keep working normally; don't click the test tab.
+        Opens a small LinkedIn window at the right edge of your screen and auto-scrolls your feed.
+        Keep any part of that window visible (move it anywhere; it remembers). It pauses while covered.
+        Nothing is sent to Gemini or Sheets.
       </div>
-      <div class="btn-row">
-        <button id="probeBgBtn" class="btn secondary">Test: background tab</button>
-        <button id="probeWinBtn" class="btn secondary">Test: small window</button>
-      </div>
+      <button id="probeWinBtn" class="btn secondary">Run feed test</button>
       <button id="probeStopBtn" class="btn danger-outline hidden">Stop test</button>
       <div id="probeStatus" class="status-text"></div>
       <button id="probeCopyBtn" class="btn secondary hidden">Copy full report</button>
