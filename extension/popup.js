@@ -94,7 +94,9 @@ async function renderProbe() {
   } else if (probe?.status === "done") {
     const r = probe.report || {};
     lastProbeReport = r;
-    const header = `Last test (${probe.mode}) ended: ${r.endReason || "done"}`;
+    const a = probe.windowInfo?.actual;
+    const winLine = a ? `\nWindow: ${a.width}×${a.height} (${a.state}), first opened as ${probe.windowInfo.initial?.state}` : "";
+    const header = `Last test (${probe.mode}) ended: ${r.endReason || "done"}${winLine}`;
     probeStatus.textContent = `${header}\n${r.error ? `Error: ${r.error}\n` : ""}${describeSummary(r.summary)}`;
     probeCopyBtn.classList.remove("hidden");
   } else {

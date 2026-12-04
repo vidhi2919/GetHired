@@ -485,6 +485,7 @@ async function finishProbe(report, endReason) {
     if (report?.error) finalReport.error = report.error;
   }
   if (endReason) finalReport.endReason = endReason;
+  if (probe.windowInfo) finalReport.windowInfo = probe.windowInfo;
 
   await chrome.storage.local.set({
     probe: { ...probe, status: "done", finishedAt: Date.now(), report: finalReport },
@@ -494,6 +495,52 @@ async function finishProbe(report, endReason) {
   if (finalReport.checkpoint) {
     await tripCircuitBreaker("LinkedIn login/security check detected during feed test.");
   }
+}
+
+function looksLikeSmallWindow(b, screenInfo) {
+  if (!b || !Number.isFinite(b.width) || !Number.isFinite(b.height)) return false;
+  const maxW = screenInfo?.availWidth ? screenInfo.availWidth * 0.6 : 900;
+  return b.width >= 300 && b.width <= maxW;
+}
+
+async function computeProbeWindowBounds(screenInfo) {
+  const { probeWindowBounds } = await chrome.storage.local.get({ probeWindowBounds: null });
+  if (looksLikeSmallWindow(probeWindowBounds, screenInfo)) {
+    // Reuse wherever you last moved/resized the test window.
+    return probeWindowBounds;
+  }
+  if (screenInfo && Number.isFinite(screenInfo.availWidth)) {
+    // A narrow strip at the right edge of the screen, outside most app windows.
+    const height = Math.round(Math.min(PROBE_WINDOW_HEIGHT, screenInfo.availHeight * 0.85));
+    return {
+      width: PROBE_WINDOW_WIDTH,
+      height,
+      left: Math.max(0, screenInfo.availLeft + screenInfo.availWidth - PROBE_WINDOW_WIDTH),
+      top: Math.max(0, screenInfo.availTop + screenInfo.availHeight - height),
+    };
+  }
+  return { width: PROBE_WINDOW_WIDTH, height: PROBE_WINDOW_HEIGHT };
+}
+
+// Chrome on macOS can ignore the requested size (e.g. when your main window is
+// full screen or maximized). Force the window back to a normal, small size and
+// record what actually happened.
+async function enforceProbeWindowBounds(windowId, desired) {
+  const snapshot = (w) => ({ state: w.state, left: w.left, top: w.top, width: w.width, height: w.height });
+  let win = await chrome.windows.get(windowId);
+  const initial = snapshot(win);
+  try {
+    if (win.state !== "normal") {
+      await chrome.windows.update(windowId, { state: "normal" });
+      await sleep(1200); // leaving macOS full screen animates
+    }
+    await chrome.windows.update(windowId, desired);
+    await sleep(400);
+    win = await chrome.windows.get(windowId);
+  } catch (err) {
+    return { requested: desired, initial, actual: snapshot(win), error: err?.message || String(err) };
+  }
+  return { requested: desired, initial, actual: snapshot(win) };
 }
 
 async function startProbe(mode, screenInfo = null, durationMs = PROBE_DEFAULT_MS) {
@@ -511,26 +558,13 @@ async function startProbe(mode, screenInfo = null, durationMs = PROBE_DEFAULT_MS
 
   let tabId;
   let windowId = null;
+  let windowInfo = null;
   if (mode === "window") {
-    const createOpts = { url: PROBE_FEED_URL, type: "normal", focused: false };
-    const { probeWindowBounds } = await chrome.storage.local.get({ probeWindowBounds: null });
-    if (probeWindowBounds) {
-      // Reuse wherever you last moved/resized the test window.
-      Object.assign(createOpts, probeWindowBounds);
-    } else if (screenInfo && Number.isFinite(screenInfo.availWidth)) {
-      // Default: a narrow strip at the right edge of the screen, outside most app windows.
-      const height = Math.round(Math.min(PROBE_WINDOW_HEIGHT, screenInfo.availHeight * 0.85));
-      createOpts.width = PROBE_WINDOW_WIDTH;
-      createOpts.height = height;
-      createOpts.left = Math.max(0, screenInfo.availLeft + screenInfo.availWidth - PROBE_WINDOW_WIDTH);
-      createOpts.top = Math.max(0, screenInfo.availTop + screenInfo.availHeight - height);
-    } else {
-      createOpts.width = PROBE_WINDOW_WIDTH;
-      createOpts.height = PROBE_WINDOW_HEIGHT;
-    }
-    const win = await chrome.windows.create(createOpts);
+    const desired = await computeProbeWindowBounds(screenInfo);
+    const win = await chrome.windows.create({ url: PROBE_FEED_URL, type: "normal", focused: false, ...desired });
     windowId = win.id;
     tabId = win.tabs[0].id;
+    windowInfo = await enforceProbeWindowBounds(windowId, desired);
   } else {
     const tab = await chrome.tabs.create({ url: PROBE_FEED_URL, active: false });
     tabId = tab.id;
@@ -538,7 +572,7 @@ async function startProbe(mode, screenInfo = null, durationMs = PROBE_DEFAULT_MS
 
   await chrome.storage.local.set({
     probeProgress: null,
-    probe: { status: "running", mode, tabId, windowId, startedAt: Date.now(), durationMs, report: null },
+    probe: { status: "running", mode, tabId, windowId, windowInfo, startedAt: Date.now(), durationMs, report: null },
   });
 
   const loaded = await waitForTabComplete(tabId);
@@ -570,6 +604,7 @@ chrome.windows.onBoundsChanged.addListener(async (win) => {
   const probe = await getProbe();
   if (probe?.status !== "running" || probe.windowId !== win.id) return;
   if (win.state && win.state !== "normal") return;
+  if (!looksLikeSmallWindow(win, null)) return;
   await chrome.storage.local.set({
     probeWindowBounds: { left: win.left, top: win.top, width: win.width, height: win.height },
   });
