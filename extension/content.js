@@ -261,6 +261,9 @@
     return comments;
   }
 
+  // Shared with probe.js (feed-loading test) so both use the same card detection.
+  window.__getHiredHelpers = { findPostCards, isCheckpointOrLoginPage };
+
   window.__getHiredExtractPosts = async function (options = {}) {
     const maxPosts = options.maxPosts || 30;
     const queryTag = options.queryTag || "";

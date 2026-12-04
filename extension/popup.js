@@ -61,10 +61,77 @@ function render(state, health) {
   }
 }
 
+const probeBgBtn = document.getElementById("probeBgBtn");
+const probeWinBtn = document.getElementById("probeWinBtn");
+const probeStopBtn = document.getElementById("probeStopBtn");
+const probeStatus = document.getElementById("probeStatus");
+const probeCopyBtn = document.getElementById("probeCopyBtn");
+let lastProbeReport = null;
+
+function describeSummary(s) {
+  if (!s) return "No measurements recorded.";
+  return [
+    s.verdict,
+    `Posts seen: ${s.totalUnique} (after 1 min: ${s.uniqueAt1Min}, after 3 min: ${s.uniqueAt3Min})`,
+    `New in last 2 min: ${s.newInLastTwoMin} · Longest stall: ${s.longestStallSteps} scrolls`,
+    `Timer slowdown: ${s.avgTimerRatio ?? "-"}x (max gap ${s.maxGapSec}s) · Page: ${s.visibilityStates.join("/")}`,
+  ].join("\n");
+}
+
+async function renderProbe() {
+  const { probe, probeProgress } = await chrome.storage.local.get({ probe: null, probeProgress: null });
+  const running = probe?.status === "running";
+  probeBgBtn.disabled = running;
+  probeWinBtn.disabled = running;
+  probeStopBtn.classList.toggle("hidden", !running);
+
+  if (running) {
+    const elapsed = Math.round((Date.now() - probe.startedAt) / 1000);
+    const total = Math.round(probe.durationMs / 1000);
+    const seen = probeProgress?.summary?.totalUnique ?? 0;
+    probeStatus.textContent = `Running (${probe.mode}): ${elapsed}s / ${total}s · ${seen} posts seen so far`;
+    probeCopyBtn.classList.add("hidden");
+  } else if (probe?.status === "done") {
+    const r = probe.report || {};
+    lastProbeReport = r;
+    const header = `Last test (${probe.mode}) ended: ${r.endReason || "done"}`;
+    probeStatus.textContent = `${header}\n${r.error ? `Error: ${r.error}\n` : ""}${describeSummary(r.summary)}`;
+    probeCopyBtn.classList.remove("hidden");
+  } else {
+    probeStatus.textContent = "";
+    probeCopyBtn.classList.add("hidden");
+  }
+}
+
+async function startProbe(mode) {
+  probeBgBtn.disabled = true;
+  probeWinBtn.disabled = true;
+  probeStatus.textContent = "Opening LinkedIn feed...";
+  const res = await chrome.runtime.sendMessage({ type: "START_PROBE", mode });
+  if (!res?.ok) probeStatus.textContent = `Could not start: ${res?.error || "unknown error"}`;
+  await renderProbe();
+}
+
+probeBgBtn.addEventListener("click", () => startProbe("background"));
+probeWinBtn.addEventListener("click", () => startProbe("window"));
+probeStopBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "STOP_PROBE" });
+  await renderProbe();
+});
+probeCopyBtn.addEventListener("click", async () => {
+  if (!lastProbeReport) return;
+  await navigator.clipboard.writeText(JSON.stringify(lastProbeReport, null, 1));
+  probeCopyBtn.textContent = "Copied!";
+  setTimeout(() => (probeCopyBtn.textContent = "Copy full report"), 1500);
+});
+
 async function refresh() {
   const resp = await chrome.runtime.sendMessage({ type: "GET_STATE" });
   render(resp.state, resp.health);
+  await renderProbe();
 }
+
+setInterval(renderProbe, 1000);
 
 autoToggle.addEventListener("change", async () => {
   await chrome.runtime.sendMessage({ type: "TOGGLE_AUTO", enabled: autoToggle.checked });

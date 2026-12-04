@@ -228,3 +228,17 @@ input:checked + .slider {
 input:checked + .slider:before {
   transform: translateX(18px);
 }
+
+.btn-row {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-row .btn {
+  font-size: 12px;
+  padding: 8px 6px;
+}
+
+#probeStatus {
+  white-space: pre-line;
+}

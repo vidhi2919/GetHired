@@ -353,6 +353,10 @@ async function runScan({ manual = false } = {}) {
   if (!manual && state.circuitBreakerTripped) {
     return { ok: false, error: "Circuit breaker tripped." };
   }
+  const activeProbe = await getProbe();
+  if (activeProbe?.status === "running") {
+    return { ok: false, error: "Feed test is running. Wait for it to finish." };
+  }
 
   const health = await checkBackendHealth();
   if (!health.ok) {
@@ -417,6 +421,157 @@ async function runScan({ manual = false } = {}) {
     isRunningMemoryLock = false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Feed probe: a 5-minute test of whether the home feed keeps loading posts
+// while auto-scrolled in a background tab or a small unfocused window.
+// ---------------------------------------------------------------------------
+
+const PROBE_FEED_URL = "https://www.linkedin.com/feed/";
+const PROBE_DEFAULT_MS = 5 * 60 * 1000;
+const PROBE_WINDOW_WIDTH = 460;
+const PROBE_WINDOW_HEIGHT = 760;
+
+async function getProbe() {
+  const { probe } = await chrome.storage.local.get({ probe: null });
+  return probe;
+}
+
+function waitForTabComplete(tabId, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, url: "" }), timeoutMs);
+    function onUpdated(id, changeInfo, tab) {
+      if (id !== tabId) return;
+      if (isCheckpointUrl(tab.url || "")) finish({ ok: true, url: tab.url || "" });
+      else if (changeInfo.status === "complete") finish({ ok: true, url: tab.url || "" });
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime.lastError || !tab) {
+        finish({ ok: false, url: "" });
+      } else if (tab.status === "complete") {
+        finish({ ok: true, url: tab.url || "" });
+      }
+    });
+  });
+}
+
+async function closeProbeTarget(probe) {
+  try {
+    if (probe?.windowId) await chrome.windows.remove(probe.windowId);
+    else if (probe?.tabId) await chrome.tabs.remove(probe.tabId);
+  } catch (_) {
+    // Already closed by the user
+  }
+}
+
+async function finishProbe(report, endReason) {
+  const probe = await getProbe();
+  if (!probe || probe.status !== "running") return;
+
+  let finalReport = report;
+  if (!finalReport || !finalReport.steps) {
+    // Probe was stopped or its tab closed: use the last progress it saved.
+    const { probeProgress } = await chrome.storage.local.get({ probeProgress: null });
+    finalReport = probeProgress ? { ...probeProgress } : { steps: [], summary: null };
+    if (report?.error) finalReport.error = report.error;
+  }
+  if (endReason) finalReport.endReason = endReason;
+
+  await chrome.storage.local.set({
+    probe: { ...probe, status: "done", finishedAt: Date.now(), report: finalReport },
+  });
+  await closeProbeTarget(probe);
+
+  if (finalReport.checkpoint) {
+    await tripCircuitBreaker("LinkedIn login/security check detected during feed test.");
+  }
+}
+
+async function startProbe(mode, durationMs = PROBE_DEFAULT_MS) {
+  const state = await getState();
+  if (isRunningMemoryLock || state.isRunning) {
+    return { ok: false, error: "A scan is running. Try again when it finishes." };
+  }
+  if (state.circuitBreakerTripped) {
+    return { ok: false, error: "Reset the circuit breaker first." };
+  }
+  const existing = await getProbe();
+  if (existing?.status === "running") {
+    return { ok: false, error: "A feed test is already running." };
+  }
+
+  let tabId;
+  let windowId = null;
+  if (mode === "window") {
+    const createOpts = {
+      url: PROBE_FEED_URL,
+      type: "normal",
+      focused: false,
+      width: PROBE_WINDOW_WIDTH,
+      height: PROBE_WINDOW_HEIGHT,
+    };
+    try {
+      const base = await chrome.windows.getLastFocused();
+      if (Number.isFinite(base?.left) && Number.isFinite(base?.width)) {
+        // Bottom-right corner of the window you're using.
+        createOpts.left = Math.max(0, base.left + base.width - PROBE_WINDOW_WIDTH);
+        createOpts.top = Math.max(0, base.top + base.height - PROBE_WINDOW_HEIGHT);
+      }
+    } catch (_) {
+      // Fall back to Chrome's default placement
+    }
+    const win = await chrome.windows.create(createOpts);
+    windowId = win.id;
+    tabId = win.tabs[0].id;
+  } else {
+    const tab = await chrome.tabs.create({ url: PROBE_FEED_URL, active: false });
+    tabId = tab.id;
+  }
+
+  await chrome.storage.local.set({
+    probeProgress: null,
+    probe: { status: "running", mode, tabId, windowId, startedAt: Date.now(), durationMs, report: null },
+  });
+
+  const loaded = await waitForTabComplete(tabId);
+  if (isCheckpointUrl(loaded.url)) {
+    await finishProbe({ steps: [], checkpoint: true, summary: null }, "checkpoint");
+    return { ok: false, error: "LinkedIn checkpoint detected." };
+  }
+  if (!loaded.ok) {
+    await finishProbe(null, "LinkedIn feed did not load within 30s");
+    return { ok: false, error: "LinkedIn feed did not load." };
+  }
+
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js", "probe.js"] });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (opts) => window.__getHiredStartProbe(opts),
+      args: [{ durationMs, mode }],
+    });
+  } catch (err) {
+    await finishProbe(null, `Could not start: ${err?.message || err}`);
+    return { ok: false, error: err?.message || "Could not start feed test." };
+  }
+  return { ok: true };
+}
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const probe = await getProbe();
+  if (probe?.status === "running" && probe.tabId === tabId) {
+    await finishProbe(null, "test tab was closed");
+  }
+});
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM_NAME) return;
@@ -487,6 +642,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     } else if (message.type === "SCAN_CURRENT_TAB") {
       const res = await scanCurrentTab();
       sendResponse(res);
+    } else if (message.type === "START_PROBE") {
+      const res = await startProbe(message.mode === "window" ? "window" : "background");
+      sendResponse(res);
+    } else if (message.type === "STOP_PROBE") {
+      await finishProbe(null, "stopped by you");
+      sendResponse({ ok: true });
+    } else if (message.type === "PROBE_DONE") {
+      await finishProbe(message.report, null);
+      sendResponse({ ok: true });
     } else if (message.type === "RESET_CIRCUIT_BREAKER") {
       await chrome.action.setBadgeText({ text: "" });
       await updateState({ circuitBreakerTripped: false, statusText: "Circuit breaker reset (Idle)" });
