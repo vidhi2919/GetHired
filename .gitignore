@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets & local state
+.env
+credentials.json
+token.json
+data/
+logs/
+*.db
+*.sqlite3
+
+# macOS
+.DS_Store

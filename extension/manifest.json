@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "GetHired LinkedIn Collector",
+  "version": "1.0.0",
+  "description": "Collects LinkedIn hiring posts via your active Chrome session on a jittered schedule or manually and sends them to your local GetHired backend.",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.linkedin.com/*",
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "GetHired"
+  }
+}

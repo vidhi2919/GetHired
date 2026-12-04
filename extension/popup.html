@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GetHired</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>GetHired</h1>
+        <p class="subtitle">LinkedIn Collector · V1</p>
+      </div>
+      <span id="backendPill" class="pill offline">Backend Offline</span>
+    </header>
+
+    <div id="alertBox" class="alert hidden">
+      <p id="alertText"></p>
+      <button id="resetBreakerBtn" class="btn danger-outline">Reset Circuit Breaker</button>
+    </div>
+
+    <section class="card">
+      <div class="row">
+        <div>
+          <div class="label">Auto-Schedule (~6h jittered)</div>
+          <div class="hint">Waking hours only (08:00–23:30)</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="autoToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="meta-row">
+        <span>Next run:</span>
+        <strong id="nextRunText">Off</strong>
+      </div>
+      <div class="meta-row">
+        <span>Last run:</span>
+        <strong id="lastRunText">Never</strong>
+      </div>
+    </section>
+
+    <button id="runNowBtn" class="btn primary">Run Scan Now</button>
+    <button id="scanTabBtn" class="btn secondary">Scan Current Tab</button>
+
+    <section class="card status-card">
+      <div class="label">Status</div>
+      <div id="statusText" class="status-text">Idle</div>
+      <div id="summaryGrid" class="summary-grid hidden">
+        <div><span>New</span><strong id="sumNew">0</strong></div>
+        <div><span>40k+</span><strong id="sumMatched">0</strong></div>
+        <div><span>Review</span><strong id="sumReview">0</strong></div>
+        <div><span>Synced</span><strong id="sumSynced">0</strong></div>
+      </div>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
