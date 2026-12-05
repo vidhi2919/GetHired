@@ -122,7 +122,15 @@ def test_ingest_pipeline_end_to_end(tmp_path: Path):
             {
                 "post_urn": "urn:li:activity:4",
                 "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:4/",
-                "body_text": "Unparseable post simulation",
+                "body_text": "Hiring interns, apply now (Gemini fails on this one)",
+            },
+            {
+                "post_urn": "key:5",
+                "post_url": "https://www.linkedin.com/in/someone/recent-activity/all/",
+                "post_link_kind": "author_activity",
+                "author": "Someone",
+                "author_url": "https://www.linkedin.com/in/someone/",
+                "body_text": "Thrilled to announce I joined a new company!",
             },
         ]
     }
@@ -130,22 +138,31 @@ def test_ingest_pipeline_end_to_end(tmp_path: Path):
     resp = client.post("/ingest/posts", json=payload)
     assert resp.status_code == 200
     data = resp.json()
-    assert data["received"] == 4
-    assert data["new_posts"] == 4
+    assert data["received"] == 5
+    assert data["new_posts"] == 5
     assert data["matched_40k"] == 1
     assert data["review_unlisted"] == 1
     assert data["filtered_out"] == 1
+    assert data["prefiltered"] == 1
     assert data["parse_errors"] == 1
     assert data["synced_to_sheets"] == 2
 
-    # Resending same posts skips already-seen URNs without calling Gemini again
+    # Resending skips processed posts; only the parse error is retried with Gemini
     resp2 = client.post("/ingest/posts", json=payload)
     assert resp2.status_code == 200
     data2 = resp2.json()
-    assert data2["new_posts"] == 0
+    assert data2["new_posts"] == 1
     assert data2["duplicates_skipped"] == 4
-    assert parser.calls == 1
+    assert data2["parse_errors"] == 1
+    assert parser.calls == 2
+
+    seen = client.post("/posts/seen", json={"keys": ["key:5", "urn:li:activity:1", "key:unknown"]}).json()
+    assert sorted(seen["seen"]) == ["key:5", "urn:li:activity:1"]
 
     stats = client.get("/stats").json()
-    assert stats["total_posts"] == 4
+    assert stats["total_posts"] == 5
     assert stats["unsynced_qualified"] == 0
+
+    reprocessed = client.post("/reprocess", json={"buckets": ["prefiltered"]}).json()
+    assert reprocessed["reprocessed"] == 1
+    assert reprocessed["prefiltered"] == 1

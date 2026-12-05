@@ -85,3 +85,24 @@ def test_unsynced_rows_and_mark_synced(tmp_path: Path):
 
     db.mark_sheet_synced([sid1], "Matched (40k+)")
     assert db.get_unsynced_sheet_rows() == []
+
+
+def test_parse_errors_are_retried_then_given_up(tmp_path: Path):
+    db = Database(tmp_path / "test.db")
+    p1 = _raw("key:abc")
+    for _ in range(3):
+        assert db.filter_unseen_posts([p1]) == [p1]
+        db.save_processed_post(raw=p1, parsed=None, bucket="parse_error", filter_reason="x")
+    assert db.filter_unseen_posts([p1]) == []
+    assert db.seen_keys(["key:abc", "key:new"]) == ["key:abc"]
+
+
+def test_reprocess_updates_bucket(tmp_path: Path):
+    db = Database(tmp_path / "test.db")
+    p1 = _raw("key:re1")
+    db.save_processed_post(raw=p1, parsed=None, bucket="prefiltered", filter_reason="old rule")
+    loaded = db.get_posts_for_reprocess(["prefiltered"], limit=10)
+    assert [p.post_urn for p in loaded] == ["key:re1"]
+    db.save_processed_post(raw=p1, parsed=_parsed("key:re1"), bucket="matched_40k", filter_reason="new rule")
+    assert db.get_posts_for_reprocess(["prefiltered"], limit=10) == []
+    assert len(db.get_unsynced_sheet_rows()) == 1

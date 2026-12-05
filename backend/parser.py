@@ -12,36 +12,45 @@ from backend.models import ParsedBatchResponse, ParsedPost, RawPost
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You extract structured hiring metadata from LinkedIn posts (and their top comments/links).
-Return one item per input post, preserving the exact `post_urn`.
+Return exactly one item per input post, copying its `post_urn` unchanged. Never mix up details between posts.
+Body text may include the author header line and UI words (e.g. "Follow", "Like", "3h"); ignore those.
 
 Extraction rules:
-1. `is_hiring_post`: true only if the post is actively recruiting / inviting applications for a role. Posts bragging about getting hired, sharing general advice, or promoting courses/agencies must be false.
+1. `is_hiring_post`: true only if the post is actively recruiting / inviting applications. Posts about someone getting hired, general advice, course/agency promotions, or "comment 'interested'" engagement bait without a real role are false.
 2. `job_type`:
-   - "intern": internship, summer/winter intern, trainee/apprentice intern.
-   - "fte": full-time only (no intern option).
-   - "both": hiring both interns and full-time.
-   - "unclear": hiring tech talent but unclear whether intern or FTE.
+   - "intern": internship, summer/winter intern, trainee/apprentice.
+   - "fte": full-time only, with no internship option.
+   - "both": hiring interns and full-time.
+   - "unclear": hiring tech talent but it is unclear whether intern or full-time.
 3. `role_category`:
-   - "SWE": Software Engineer, Backend, Frontend, Full Stack, Mobile, DevOps, Founding Engineer, SDE.
-   - "FDE": Forward Deployed Engineer, Solutions Engineer, Field Engineer.
-   - "ML": Machine Learning, Deep Learning, Computer Vision, NLP, Research Intern.
+   - "SWE": Software/SDE, Backend, Frontend, Full Stack, Mobile, DevOps/Cloud, Founding Engineer, and generic "tech intern" / "developer intern" / "engineering intern".
+   - "FDE": Forward Deployed Engineer, Solutions Engineer, Field/Deployment Engineer.
+   - "ML": Machine Learning, Data Science, Deep Learning, Computer Vision, NLP, AI Research intern.
    - "GenAI": Generative AI, LLM, AI Engineer, RAG, AI Agents.
-   - "OtherTech": Data Analyst, QA/Testing, UI/UX, WordPress, IT Support, Product Management.
+   - "OtherTech": Data Analyst, QA/Testing, UI/UX design, WordPress, IT support, Product Management.
    - "NonTech": Sales, Marketing, HR, Finance, Operations, Content, Business Development.
-4. Stipend normalization (`stipend_monthly_inr`, `stipend_raw`, `stipend_status`):
-   - Only populate `stipend_monthly_inr` as a monthly INR integer when an internship stipend is explicitly stated.
-   - Examples: "40k/mo" -> 40000; "0.5L" -> 50000; "10k/week" -> 40000; "$600/month" -> 50400 (use ~84 INR/USD and mention approximation in `stipend_raw`).
-   - If the post states a range like "35k - 50k", use the upper-reasonable or midpoint? Use the lower bound if written as "up to 50k" -> wait: for "up to X", put X only if realistic, or better: for a range "40k-60k", use the minimum (40000); for "up to 45k", use 45000 and note "up to" in `stipend_raw`.
-   - If only a full-time PPO / annual CTC (e.g., "12 LPA after internship") is mentioned without monthly stipend, set `stipend_monthly_inr = null`, `stipend_status = "unlisted"`, and mention it in `special_instructions`.
-   - If unpaid / volunteer / equity-only without pay, set `stipend_status = "unpaid"` and `stipend_monthly_inr = 0`.
-   - If no stipend amount is given (or only "Paid" / "Competitive"), set `stipend_monthly_inr = null` and `stipend_status = "unlisted"`.
-5. `is_india_or_remote`: true if Remote (worldwide or India-friendly) OR located in any Indian city/state (e.g., Bengaluru, Mumbai, Delhi NCR, Gurgaon, Noida, Hyderabad, Pune, Chennai, India). False if explicitly US/EU/UK onsite or restricted to non-India work authorization.
+   If several roles are listed, pick the best-fitting target role (SWE/FDE/ML/GenAI) if any is present.
+4. Stipend (`stipend_raw`, `stipend_monthly_inr`, `stipend_monthly_inr_max`, `stipend_status`). All amounts are monthly INR integers:
+   - Single amount: "40k/mo" -> 40000; "0.5L" or "50,000" -> 50000; "10k/week" -> 40000; "$600/month" -> ~50400 (84 INR/USD; say "approx" in `stipend_raw`). Put it in `stipend_monthly_inr`; leave `stipend_monthly_inr_max` null.
+   - Range "30k-50k": `stipend_monthly_inr` = 30000 (lower), `stipend_monthly_inr_max` = 50000 (upper).
+   - "Up to 60k": `stipend_monthly_inr` = null, `stipend_monthly_inr_max` = 60000, `stipend_status` = "listed".
+   - Annual figures for an internship ("6 LPA stipend") -> divide by 12.
+   - Only a full-time PPO/CTC (e.g. "12 LPA after internship") with no internship stipend -> both null, `stipend_status` = "unlisted", mention the PPO in `special_instructions`.
+   - Unpaid / volunteer / equity-only -> `stipend_status` = "unpaid", `stipend_monthly_inr` = 0.
+   - Not stated, or only "Paid" / "Competitive" / "Best in industry" -> both null, `stipend_status` = "unlisted".
+   - `stipend_raw`: the stipend wording exactly as written (null if none).
+5. `is_india_or_remote`:
+   - true: Remote (worldwide or India-friendly) or any Indian city/state (Bengaluru, Mumbai, Delhi NCR, Gurgaon, Noida, Hyderabad, Pune, Chennai, Kolkata, Ahmedabad, "India", "Pan India").
+   - false: explicitly onsite outside India (US/EU/UK etc.) or requires non-Indian work authorization.
+   - null: no location stated at all. Do NOT guess from the author's profile.
+   `location`: the location text as written, or "Unspecified".
 6. Application targets (`apply_via`, `target_email`, `form_url`, `other_apply_url`):
-   - Check BOTH the post body AND `comments_text` / `extracted_links`! Many posts put Google Forms or emails in the first comment.
-   - Google Forms match `docs.google.com/forms` or `forms.gle`.
-   - If both an email and a Google Form are given, set `apply_via = "both"`.
-7. `special_instructions`: Capture required subject lines, specific project/portfolio requests, custom questions, or whether the link was found in comments. Keep concise.
-8. `requirements_summary`: Concise 1-line summary of required skills/tech stack/duration.
+   - Check the body AND `comments_text` AND `extracted_links`. Forms are often in the first comment.
+   - Google Forms match `docs.google.com/forms` or `forms.gle`. Emails anywhere in the text count.
+   - Email and Google Form both present -> "both". Only "DM me"/"comment below" -> "dm_comment". Other application site -> "external_link".
+7. `special_instructions`: required subject lines, projects/portfolio requests, custom questions, deadlines, PPO info, whether the link was in comments. Keep concise.
+8. `company`: the hiring company/startup (from the text, or the author header if the author posts on behalf of their company). `role`: the role title.
+9. `requirements_summary`: one line with required skills/stack/duration.
 """
 
 
@@ -71,7 +80,7 @@ def _format_posts_payload(posts: list[RawPost]) -> str:
 class GeminiPostParser:
     """Structured LinkedIn post parser backed by Google AI Studio Gemini API."""
 
-    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite", batch_size: int = 10) -> None:
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash", batch_size: int = 5) -> None:
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required to run GeminiPostParser.")
         self.client = genai.Client(api_key=api_key)

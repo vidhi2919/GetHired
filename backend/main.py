@@ -9,8 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.config import Settings, get_settings
 from backend.db import Database
 from backend.filter import evaluate_post
-from backend.models import IngestRequest, IngestResponse
+from backend.models import IngestRequest, IngestResponse, RawPost, ReprocessRequest, SeenCheckRequest
 from backend.parser import GeminiPostParser, PostParser
+from backend.prefilter import prefilter_post
 from backend.sheets import SheetsSyncer
 
 logging.basicConfig(
@@ -43,55 +44,67 @@ class IngestionPipeline:
         self.syncer = syncer
         self.min_stipend_inr = min_stipend_inr
 
+    def _process(self, posts: list[RawPost]) -> dict[str, int]:
+        """Prefilter, parse with Gemini, route, and store the given (new) posts."""
+        counts = {"matched": 0, "review": 0, "filtered": 0, "prefiltered": 0, "parse_errors": 0}
+        if not posts:
+            return counts
+
+        to_parse: list[RawPost] = []
+        for raw in posts:
+            passes, reason = prefilter_post(raw)
+            if passes:
+                to_parse.append(raw)
+            else:
+                counts["prefiltered"] += 1
+                self.db.save_processed_post(raw=raw, parsed=None, bucket="prefiltered", filter_reason=reason)
+
+        if not to_parse:
+            return counts
+        if self.parser is None:
+            raise RuntimeError("GEMINI_API_KEY is not configured; cannot parse new posts.")
+
+        parsed_map = self.parser.parse_posts(to_parse)
+        for raw in to_parse:
+            parsed = parsed_map.get(raw.post_urn)
+            if parsed is None:
+                counts["parse_errors"] += 1
+                self.db.save_processed_post(
+                    raw=raw,
+                    parsed=None,
+                    bucket="parse_error",
+                    filter_reason="Gemini returned no structured item",
+                )
+                continue
+
+            decision = evaluate_post(parsed, min_stipend_inr=self.min_stipend_inr)
+            dup_of = self.db.find_duplicate_target(
+                email=parsed.target_email,
+                form_url=parsed.form_url,
+                exclude_urn=raw.post_urn,
+            )
+            self.db.save_processed_post(
+                raw=raw,
+                parsed=parsed,
+                bucket=decision.bucket,
+                filter_reason=decision.reason,
+                duplicate_target_of=dup_of,
+            )
+            if decision.bucket == "matched_40k":
+                counts["matched"] += 1
+            elif decision.bucket == "review_unlisted":
+                counts["review"] += 1
+            else:
+                counts["filtered"] += 1
+        return counts
+
     def ingest(self, req: IngestRequest) -> IngestResponse:
         received = len(req.posts)
         unseen = self.db.filter_unseen_posts(req.posts)
         duplicates_skipped = received - len(unseen)
-
-        matched_count = 0
-        review_count = 0
-        filtered_count = 0
-        parse_error_count = 0
         errors: list[str] = []
 
-        if unseen:
-            if self.parser is None:
-                raise RuntimeError("GEMINI_API_KEY is not configured; cannot parse new posts.")
-
-            parsed_map = self.parser.parse_posts(unseen)
-
-            for raw in unseen:
-                parsed = parsed_map.get(raw.post_urn)
-                if parsed is None:
-                    parse_error_count += 1
-                    self.db.save_processed_post(
-                        raw=raw,
-                        parsed=None,
-                        bucket="parse_error",
-                        filter_reason="Gemini returned no structured item",
-                    )
-                    continue
-
-                decision = evaluate_post(parsed, min_stipend_inr=self.min_stipend_inr)
-                dup_of = self.db.find_duplicate_target(
-                    email=parsed.target_email,
-                    form_url=parsed.form_url,
-                    exclude_urn=raw.post_urn,
-                )
-                self.db.save_processed_post(
-                    raw=raw,
-                    parsed=parsed,
-                    bucket=decision.bucket,
-                    filter_reason=decision.reason,
-                    duplicate_target_of=dup_of,
-                )
-
-                if decision.bucket == "matched_40k":
-                    matched_count += 1
-                elif decision.bucket == "review_unlisted":
-                    review_count += 1
-                else:
-                    filtered_count += 1
+        counts = self._process(unseen)
 
         synced_count, sync_error = self._sync_sheets()
         if sync_error:
@@ -104,25 +117,34 @@ class IngestionPipeline:
             source=req.source,
             received_count=received,
             new_count=len(unseen),
-            matched_count=matched_count,
-            review_count=review_count,
-            filtered_count=filtered_count,
-            parse_error_count=parse_error_count,
+            matched_count=counts["matched"],
+            review_count=counts["review"],
+            filtered_count=counts["filtered"],
+            parse_error_count=counts["parse_errors"],
             synced_count=synced_count,
             errors=" | ".join(errors),
+            prefiltered_count=counts["prefiltered"],
         )
 
         return IngestResponse(
             received=received,
             new_posts=len(unseen),
             duplicates_skipped=duplicates_skipped,
-            matched_40k=matched_count,
-            review_unlisted=review_count,
-            filtered_out=filtered_count,
-            parse_errors=parse_error_count,
+            matched_40k=counts["matched"],
+            review_unlisted=counts["review"],
+            filtered_out=counts["filtered"],
+            prefiltered=counts["prefiltered"],
+            parse_errors=counts["parse_errors"],
             synced_to_sheets=synced_count,
             sync_error=sync_error,
         )
+
+    def reprocess(self, req: ReprocessRequest) -> dict:
+        """Re-run prefilter + Gemini + routing on stored posts (e.g. after rule changes)."""
+        posts = self.db.get_posts_for_reprocess(list(req.buckets), req.limit)
+        counts = self._process(posts)
+        synced_count, sync_error = self._sync_sheets()
+        return {"reprocessed": len(posts), **counts, "synced_to_sheets": synced_count, "sync_error": sync_error}
 
     def _sync_sheets(self) -> tuple[int, Optional[str]]:
         if self.syncer is None:
@@ -197,6 +219,18 @@ def create_app(
     @app.post("/ingest/posts", response_model=IngestResponse)
     def ingest_posts(payload: IngestRequest) -> IngestResponse:
         return pipeline.ingest(payload)
+
+    @app.post("/posts/seen")
+    def posts_seen(payload: SeenCheckRequest) -> dict:
+        return {"seen": database.seen_keys(payload.keys)}
+
+    @app.post("/reprocess")
+    def reprocess(payload: ReprocessRequest) -> dict:
+        return pipeline.reprocess(payload)
+
+    @app.get("/stats/queries")
+    def query_stats() -> dict:
+        return database.get_query_stats()
 
     @app.post("/sync/sheets")
     def sync_sheets() -> dict:

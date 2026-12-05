@@ -18,6 +18,8 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 TAB_MATCHED = "Matched (40k+)"
 TAB_REVIEW = "Review (Unlisted Stipend)"
+TAB_FOLLOW = "Follow these"
+FOLLOW_HEADERS = ["Author", "Profile", "Matched posts", "Review posts", "Last seen"]
 
 SHEET_HEADERS = [
     "ID",
@@ -70,8 +72,14 @@ def load_google_credentials(credentials_path: Path, token_path: Path) -> Credent
 
 def format_stipend_cell(parsed: ParsedPost) -> str:
     """Format stipend nicely for Google Sheets display."""
-    if parsed.stipend_monthly_inr is not None:
-        base = f"₹{parsed.stipend_monthly_inr:,}/mo"
+    low, high = parsed.stipend_monthly_inr, parsed.stipend_monthly_inr_max
+    if low and high and high != low:
+        base = f"₹{low:,}–₹{high:,}/mo"
+    elif high and not low:
+        base = f"Up to ₹{high:,}/mo"
+    else:
+        base = f"₹{low:,}/mo" if low is not None else ""
+    if base:
         if parsed.stipend_raw and parsed.stipend_raw.lower() not in base.lower():
             return f"{base} ({parsed.stipend_raw})"
         return base
@@ -90,6 +98,15 @@ def format_target_cell(parsed: ParsedPost) -> str:
     return " | ".join(parts) if parts else "Check post / DM"
 
 
+def post_opening_line(body_text: str, max_len: int = 90) -> str:
+    """First substantial line of a post, used to find it on the author's activity page."""
+    for line in body_text.splitlines():
+        line = line.strip()
+        if len(line) >= 25:
+            return line if len(line) <= max_len else line[: max_len - 1] + "…"
+    return body_text.strip()[:max_len]
+
+
 def build_sheet_row(db_row: dict) -> list[str]:
     """Convert a SQLite row + parsed_json into a Google Sheets row array."""
     parsed = ParsedPost.model_validate_json(db_row["parsed_json"])
@@ -98,6 +115,10 @@ def build_sheet_row(db_row: dict) -> list[str]:
         notes_parts.append(f"Possible repost of {db_row['duplicate_target_of']}")
     if parsed.special_instructions:
         notes_parts.append(parsed.special_instructions)
+    if db_row.get("post_link_kind") == "author_activity":
+        opening = post_opening_line(db_row.get("body_text") or "")
+        if opening:
+            notes_parts.append(f'Link opens the author\'s posts; find the one starting: "{opening}"')
 
     found_at = (db_row.get("raw_scraped_at") or "")[:16]
     return [
@@ -134,7 +155,7 @@ class SheetsSyncer:
         }
 
         requests: list[dict] = []
-        for title in (TAB_MATCHED, TAB_REVIEW):
+        for title in (TAB_MATCHED, TAB_REVIEW, TAB_FOLLOW):
             if title not in existing_tabs:
                 requests.append({"addSheet": {"properties": {"title": title}}})
 
@@ -255,4 +276,28 @@ class SheetsSyncer:
 
             db.mark_sheet_synced(synced_ids, tab_name)
 
+        if total_appended:
+            self._write_follow_tab(db)
         return total_appended
+
+    def _write_follow_tab(self, db: Database) -> None:
+        """Rewrite the 'Follow these' tab: authors whose posts qualified, best first."""
+        authors = db.get_top_authors(limit=200)
+        rows = [FOLLOW_HEADERS] + [
+            [
+                a["author"],
+                a.get("author_url") or "",
+                a.get("matched") or 0,
+                a.get("review") or 0,
+                (a.get("last_seen") or "")[:16],
+            ]
+            for a in authors
+        ]
+        values = self.service.spreadsheets().values()
+        values.clear(spreadsheetId=self.spreadsheet_id, range=f"'{TAB_FOLLOW}'!A:E").execute()
+        values.update(
+            spreadsheetId=self.spreadsheet_id,
+            range=f"'{TAB_FOLLOW}'!A1",
+            valueInputOption="RAW",
+            body={"values": rows},
+        ).execute()

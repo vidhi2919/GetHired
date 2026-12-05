@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash"
 
     google_spreadsheet_id: str = ""
     google_credentials_path: Path = Path("credentials.json")
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     enable_sheets_sync: bool = True
 
     min_stipend_inr: int = 40000
-    gemini_batch_size: int = 10
+    gemini_batch_size: int = 5
     db_path: Path = Path("data/gethired.db")
 
     host: str = "127.0.0.1"

@@ -53,8 +53,33 @@ def test_unpaid_filtered_out():
 
 def test_fte_only_and_non_target_roles_filtered_out():
     assert evaluate_post(_make_post(job_type="fte")).bucket == "filtered_out"
-    assert evaluate_post(_make_post(role_category="NonTech")).bucket == "filtered_out"
-    assert evaluate_post(_make_post(role_category="OtherTech")).bucket == "filtered_out"
+    assert evaluate_post(_make_post(role_category="NonTech", role="Marketing Intern")).bucket == "filtered_out"
+    assert (
+        evaluate_post(
+            _make_post(role_category="OtherTech", role="UI/UX Design Intern", requirements_summary="Figma")
+        ).bucket
+        == "filtered_out"
+    )
+
+
+def test_techy_other_tech_role_goes_to_review():
+    decision = evaluate_post(_make_post(role_category="OtherTech", role="Software Developer Intern"))
+    assert decision.bucket == "review_unlisted"
+
+
+def test_unknown_location_goes_to_review_not_dropped():
+    decision = evaluate_post(_make_post(is_india_or_remote=None, location="Unspecified"))
+    assert decision.bucket == "review_unlisted"
+    assert "Location not stated" in decision.reason
+
+
+def test_stipend_ranges():
+    reaches = evaluate_post(_make_post(stipend_monthly_inr=30000, stipend_monthly_inr_max=50000))
+    assert reaches.bucket == "review_unlisted"
+    below = evaluate_post(_make_post(stipend_monthly_inr=15000, stipend_monthly_inr_max=25000))
+    assert below.bucket == "filtered_out"
+    up_to = evaluate_post(_make_post(stipend_monthly_inr=None, stipend_monthly_inr_max=60000))
+    assert up_to.bucket == "review_unlisted"
 
 
 def test_non_india_onsite_filtered_out():
