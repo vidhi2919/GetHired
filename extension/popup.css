@@ -242,3 +242,16 @@ input:checked + .slider:before {
 #probeStatus {
   white-space: pre-line;
 }
+
+#progressText {
+  white-space: pre-line;
+  color: #93c5fd;
+}
+
+details.card summary {
+  cursor: pointer;
+}
+
+details.card[open] {
+  gap: 8px;
+}

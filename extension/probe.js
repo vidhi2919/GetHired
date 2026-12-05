@@ -276,11 +276,12 @@
       }
       let newCount = 0;
       for (const c of cards) {
-        if (!seen.has(c.urn)) {
-          seen.add(c.urn);
+        const key = c.urn || helpers.contentKey(c.el.innerText || "");
+        if (!seen.has(key)) {
+          seen.add(key);
           newCount += 1;
-          if (c.urn.startsWith("urn:li:synthetic:")) report.syntheticUrns += 1;
-          else report.realUrns += 1;
+          if (c.urn) report.realUrns += 1;
+          else report.syntheticUrns += 1;
         }
       }
 

@@ -11,7 +11,7 @@
     <header class="header">
       <div>
         <h1>GetHired</h1>
-        <p class="subtitle">LinkedIn Collector · V1</p>
+        <p class="subtitle">LinkedIn Collector · V1.1</p>
       </div>
       <span id="backendPill" class="pill offline">Backend Offline</span>
     </header>
@@ -24,50 +24,48 @@
     <section class="card">
       <div class="row">
         <div>
-          <div class="label">Auto-Schedule (~6h jittered)</div>
-          <div class="hint">Waking hours only (08:00–23:30)</div>
+          <div class="label">Auto sessions</div>
+          <div class="hint">3–5 short sessions a day, 08:00–23:30</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="autoToggle" />
           <span class="slider"></span>
         </label>
       </div>
-      <div class="meta-row">
-        <span>Next run:</span>
-        <strong id="nextRunText">Off</strong>
-      </div>
-      <div class="meta-row">
-        <span>Last run:</span>
-        <strong id="lastRunText">Never</strong>
-      </div>
+      <div class="meta-row"><span>Next session:</span><strong id="nextRunText">Off</strong></div>
+      <div class="meta-row"><span>Last session:</span><strong id="lastRunText">Never</strong></div>
+      <div class="meta-row"><span>Today:</span><strong id="dailyText">-</strong></div>
     </section>
 
-    <button id="runNowBtn" class="btn primary">Run Scan Now</button>
-    <button id="scanTabBtn" class="btn secondary">Scan Current Tab</button>
+    <button id="runNowBtn" class="btn primary">Run session now</button>
+    <button id="stopBtn" class="btn danger-outline hidden">Stop session</button>
+    <div class="hint">
+      A small LinkedIn window opens at the right edge of your screen. Keep part of it visible
+      (no macOS full screen); it pauses while covered. Move it anywhere and it remembers.
+    </div>
 
     <section class="card status-card">
       <div class="label">Status</div>
       <div id="statusText" class="status-text">Idle</div>
+      <div id="progressText" class="status-text hidden"></div>
       <div id="summaryGrid" class="summary-grid hidden">
+        <div><span>Read</span><strong id="sumRead">0</strong></div>
         <div><span>New</span><strong id="sumNew">0</strong></div>
         <div><span>40k+</span><strong id="sumMatched">0</strong></div>
         <div><span>Review</span><strong id="sumReview">0</strong></div>
-        <div><span>Synced</span><strong id="sumSynced">0</strong></div>
       </div>
     </section>
 
-    <section class="card">
-      <div class="label">Feed Test (5 min)</div>
+    <details class="card">
+      <summary class="label">Feed test (diagnostic)</summary>
       <div class="hint">
-        Opens a small LinkedIn window at the right edge of your screen and auto-scrolls your feed.
-        Keep any part of that window visible (move it anywhere; it remembers). It pauses while covered.
-        Nothing is sent to Gemini or Sheets.
+        5 minutes of feed scrolling that only counts posts. Nothing is sent to Gemini or Sheets.
       </div>
       <button id="probeWinBtn" class="btn secondary">Run feed test</button>
       <button id="probeStopBtn" class="btn danger-outline hidden">Stop test</button>
       <div id="probeStatus" class="status-text"></div>
       <button id="probeCopyBtn" class="btn secondary hidden">Copy full report</button>
-    </section>
+    </details>
   </div>
   <script src="popup.js"></script>
 </body>

@@ -1,30 +1,52 @@
-const backendPill = document.getElementById("backendPill");
-const alertBox = document.getElementById("alertBox");
-const alertText = document.getElementById("alertText");
-const resetBreakerBtn = document.getElementById("resetBreakerBtn");
-const autoToggle = document.getElementById("autoToggle");
-const nextRunText = document.getElementById("nextRunText");
-const lastRunText = document.getElementById("lastRunText");
-const runNowBtn = document.getElementById("runNowBtn");
-const scanTabBtn = document.getElementById("scanTabBtn");
-const statusText = document.getElementById("statusText");
-const summaryGrid = document.getElementById("summaryGrid");
-const sumNew = document.getElementById("sumNew");
-const sumMatched = document.getElementById("sumMatched");
-const sumReview = document.getElementById("sumReview");
-const sumSynced = document.getElementById("sumSynced");
+const $ = (id) => document.getElementById(id);
+const backendPill = $("backendPill");
+const alertBox = $("alertBox");
+const alertText = $("alertText");
+const resetBreakerBtn = $("resetBreakerBtn");
+const autoToggle = $("autoToggle");
+const nextRunText = $("nextRunText");
+const lastRunText = $("lastRunText");
+const dailyText = $("dailyText");
+const runNowBtn = $("runNowBtn");
+const stopBtn = $("stopBtn");
+const statusText = $("statusText");
+const progressText = $("progressText");
+const summaryGrid = $("summaryGrid");
+
+function screenInfo() {
+  return {
+    availLeft: window.screen.availLeft ?? 0,
+    availTop: window.screen.availTop ?? 0,
+    availWidth: window.screen.availWidth,
+    availHeight: window.screen.availHeight,
+  };
+}
 
 function formatTime(ts) {
   if (!ts) return "Never";
-  return new Date(ts).toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function render(state, health) {
+function renderProgress(state) {
+  const session = state.session;
+  if (session?.status !== "running") {
+    progressText.classList.add("hidden");
+    return;
+  }
+  const seg = session.segments[session.segIndex] || {};
+  const st = state.sessionProgress?.stats || {};
+  const t = session.totals || {};
+  const elapsed = Math.round((Date.now() - session.startedAt) / 1000);
+  const paused = state.sessionProgress?.paused ? "\nPAUSED: window covered. Make part of it visible." : "";
+  progressText.textContent =
+    `Part ${session.segIndex + 1}/${session.segments.length}: ${seg.label} · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s\n` +
+    `This part: ${st.cards || 0} read, ${st.alreadySeen || 0} already seen\n` +
+    `Session: ${t.newPosts || 0} new → ${t.matched || 0} matched, ${t.review || 0} review` +
+    paused;
+  progressText.classList.remove("hidden");
+}
+
+function render(state, health, limits) {
   if (health?.ok) {
     const geminiOk = health.data?.gemini_configured;
     backendPill.textContent = geminiOk ? "Backend Ready" : "No Gemini Key";
@@ -34,34 +56,64 @@ function render(state, health) {
     backendPill.className = "pill offline";
   }
 
+  const running = state.session?.status === "running";
   autoToggle.checked = Boolean(state.autoEnabled);
   autoToggle.disabled = Boolean(state.circuitBreakerTripped);
   nextRunText.textContent = state.autoEnabled && state.nextRunAt ? formatTime(state.nextRunAt) : "Off";
-  lastRunText.textContent = state.lastRunAt ? formatTime(state.lastRunAt) : "Never";
+  lastRunText.textContent = formatTime(state.lastRunAt);
+  const d = state.daily || {};
+  dailyText.textContent = limits
+    ? `${d.sessions || 0}/${limits.sessionsPerDay} sessions · ${d.posts || 0}/${limits.postsPerDay} posts · ${d.searches || 0}/${limits.searchesPerDay} searches`
+    : "-";
   statusText.textContent = state.statusText || "Idle";
 
-  runNowBtn.disabled = Boolean(state.isRunning);
-  scanTabBtn.disabled = Boolean(state.isRunning);
-  runNowBtn.textContent = state.isRunning ? "Scanning LinkedIn..." : "Run Scan Now";
+  runNowBtn.disabled = running || Boolean(state.circuitBreakerTripped);
+  runNowBtn.textContent = running ? "Session running..." : "Run session now";
+  stopBtn.classList.toggle("hidden", !running);
+  renderProgress(state);
 
   if (state.circuitBreakerTripped) {
     alertBox.classList.remove("hidden");
     alertText.textContent =
-      "Auto-schedule paused because LinkedIn showed a login/security check. Verify LinkedIn in a tab first, then reset.";
+      "Paused because LinkedIn showed a login/security check. Open LinkedIn yourself and verify, then reset.";
   } else {
     alertBox.classList.add("hidden");
   }
 
-  if (state.lastSummary) {
+  const s = state.lastSummary;
+  if (s) {
     summaryGrid.classList.remove("hidden");
-    sumNew.textContent = state.lastSummary.new_posts ?? 0;
-    sumMatched.textContent = state.lastSummary.matched_40k ?? 0;
-    sumReview.textContent = state.lastSummary.review_unlisted ?? 0;
-    sumSynced.textContent = state.lastSummary.synced_to_sheets ?? 0;
+    $("sumRead").textContent = s.cards ?? 0;
+    $("sumNew").textContent = s.newPosts ?? 0;
+    $("sumMatched").textContent = s.matched ?? 0;
+    $("sumReview").textContent = s.review ?? 0;
   }
 }
 
-const probeWinBtn = document.getElementById("probeWinBtn");
+autoToggle.addEventListener("change", async () => {
+  await chrome.runtime.sendMessage({ type: "TOGGLE_AUTO", enabled: autoToggle.checked });
+  await refresh();
+});
+
+runNowBtn.addEventListener("click", async () => {
+  runNowBtn.disabled = true;
+  runNowBtn.textContent = "Opening LinkedIn...";
+  const res = await chrome.runtime.sendMessage({ type: "RUN_NOW" });
+  if (!res?.ok) statusText.textContent = `Could not start: ${res?.error || "unknown error"}`;
+  else await refresh();
+});
+
+stopBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "STOP_SESSION" });
+  await refresh();
+});
+
+resetBreakerBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "RESET_CIRCUIT_BREAKER" });
+  await refresh();
+});
+
+const probeWinBtn = $("probeWinBtn");
 const probeStopBtn = document.getElementById("probeStopBtn");
 const probeStatus = document.getElementById("probeStatus");
 const probeCopyBtn = document.getElementById("probeCopyBtn");
@@ -108,13 +160,7 @@ async function renderProbe() {
 async function startProbe(mode) {
   probeWinBtn.disabled = true;
   probeStatus.textContent = "Opening LinkedIn feed...";
-  const screenInfo = {
-    availLeft: window.screen.availLeft ?? 0,
-    availTop: window.screen.availTop ?? 0,
-    availWidth: window.screen.availWidth,
-    availHeight: window.screen.availHeight,
-  };
-  const res = await chrome.runtime.sendMessage({ type: "START_PROBE", mode, screen: screenInfo });
+  const res = await chrome.runtime.sendMessage({ type: "START_PROBE", mode, screen: screenInfo() });
   if (!res?.ok) probeStatus.textContent = `Could not start: ${res?.error || "unknown error"}`;
   await renderProbe();
 }
@@ -131,43 +177,23 @@ probeCopyBtn.addEventListener("click", async () => {
   setTimeout(() => (probeCopyBtn.textContent = "Copy full report"), 1500);
 });
 
+
 async function refresh() {
   const resp = await chrome.runtime.sendMessage({ type: "GET_STATE" });
-  render(resp.state, resp.health);
+  if (resp?.state) render(resp.state, resp.health, resp.limits);
   await renderProbe();
 }
 
-setInterval(renderProbe, 1000);
-
-autoToggle.addEventListener("change", async () => {
-  await chrome.runtime.sendMessage({ type: "TOGGLE_AUTO", enabled: autoToggle.checked });
-  await refresh();
-});
-
-runNowBtn.addEventListener("click", async () => {
-  runNowBtn.disabled = true;
-  scanTabBtn.disabled = true;
-  runNowBtn.textContent = "Scanning LinkedIn...";
-  await chrome.runtime.sendMessage({ type: "RUN_NOW" });
-  await refresh();
-});
-
-scanTabBtn.addEventListener("click", async () => {
-  runNowBtn.disabled = true;
-  scanTabBtn.disabled = true;
-  scanTabBtn.textContent = "Scanning Tab...";
-  await chrome.runtime.sendMessage({ type: "SCAN_CURRENT_TAB" });
-  scanTabBtn.textContent = "Scan Current Tab";
-  await refresh();
-});
-
-resetBreakerBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "RESET_CIRCUIT_BREAKER" });
-  await refresh();
-});
-
+let refreshQueued = false;
 chrome.storage.onChanged.addListener(() => {
-  refresh();
+  if (refreshQueued) return;
+  refreshQueued = true;
+  setTimeout(() => {
+    refreshQueued = false;
+    refresh();
+  }, 500);
 });
 
+chrome.runtime.sendMessage({ type: "POPUP_OPENED", screen: screenInfo() });
 refresh();
+setInterval(renderProbe, 1000);

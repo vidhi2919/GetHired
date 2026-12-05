@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "GetHired LinkedIn Collector",
-  "version": "1.0.0",
-  "description": "Collects LinkedIn hiring posts via your active Chrome session on a jittered schedule or manually and sends them to your local GetHired backend.",
+  "version": "1.1.0",
+  "description": "Reads your LinkedIn feed and keyword searches in short, human-paced sessions and sends internship posts to your local GetHired backend.",
   "permissions": [
     "alarms",
     "storage",
